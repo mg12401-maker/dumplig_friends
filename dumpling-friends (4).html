@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#173d32">
+  <meta name="build" content="2026-12-09.1">
+  <title>Dumpling Friends — Una aventura en el jardín mágico</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #102d26; font-family: Georgia, "Trebuchet MS", sans-serif; }
+    body { display: grid; place-items: center; padding: 18px; overflow-x: hidden; }
+    .film-shell { width: min(1100px, 100%); }
+    .topline { display:flex; justify-content:space-between; align-items:center; gap:12px; color:#d9eadb; margin:0 2px 10px; font: 12px/1.4 system-ui,sans-serif; letter-spacing:.12em; text-transform:uppercase; }
+    .brand { color:#f3e9c7; font-weight:700; }
+    .stage { position:relative; overflow:hidden; border:1px solid rgba(235,244,208,.28); border-radius:22px; background:#9bd7b0; box-shadow:0 25px 80px rgba(0,0,0,.38); aspect-ratio:16/9; }
+    canvas { display:block; width:100%; height:100%; }
+    .cover { position:absolute; inset:0; display:grid; place-items:center; text-align:center; padding:20px; background:linear-gradient(180deg,rgba(11,45,34,.12),rgba(11,45,34,.65)); color:#fff8df; transition:opacity .8s ease; }
+    .cover.hidden { opacity:0; pointer-events:none; }
+    .cover-card { max-width:560px; }
+    .cover h1 { margin:0; font-size:clamp(34px,7vw,76px); line-height:.98; text-shadow:0 5px 0 rgba(26,72,52,.25),0 10px 28px rgba(0,0,0,.22); }
+    .cover p { margin:16px 0 22px; font:clamp(13px,2vw,17px)/1.5 system-ui,sans-serif; }
+    .start { border:0; border-radius:999px; padding:13px 25px; background:#fff2c8; color:#24513b; font:700 15px system-ui,sans-serif; cursor:pointer; box-shadow:0 5px 0 #d3c08e; }
+    .start:focus-visible { outline:3px solid white; outline-offset:4px; }
+    .caption { position:absolute; left:0; right:0; bottom:0; text-align:center; padding:22px 12px 13px; color:rgba(255,250,224,.9); font:12px system-ui,sans-serif; pointer-events:none; background:linear-gradient(transparent,rgba(12,43,33,.22)); }
+    .below { display:flex; justify-content:space-between; align-items:center; gap:14px; margin:11px 3px 0; color:#c9ddce; font:12px system-ui,sans-serif; }
+    .track { height:4px; background:rgba(240,245,215,.2); border-radius:10px; overflow:hidden; flex:1; }
+    .fill { height:100%; width:0%; background:#f5e6ae; }
+    .note { margin:14px 3px 0; color:#b7cdbd; font:12px/1.55 system-ui,sans-serif; }
+    @media (max-width:600px) { body{padding:8px}.stage{border-radius:12px}.topline{font-size:10px}.below{font-size:10px}.caption{font-size:10px} }
+  </style>
+</head>
+<body>
+  <main class="film-shell">
+    <div class="topline"><span class="brand">✦ Un cortometraje mágico</span><span>Dumpling Friends</span></div>
+    <section class="stage" aria-label="Película animada Dumpling Friends">
+      <canvas id="film" width="1280" height="720" aria-label="Mochi y Bubu viven una aventura en un jardín mágico"></canvas>
+      <div class="cover" id="cover">
+        <div class="cover-card">
+          <h1>Dumpling<br>Friends</h1>
+          <p>Una pequeña aventura sobre la amistad<br>en un jardín lleno de magia.</p>
+          <button class="start" id="start">▶ Ver película</button>
+        </div>
+      </div>
+      <div class="caption" id="caption">Una historia sin palabras, contada con gestos, música y magia.</div>
+    </section>
+    <div class="below"><span id="clock">03:30</span><div class="track"><div class="fill" id="fill"></div></div><span id="status">Lista para comenzar</span></div>
+    <p class="note">Consejo: activa el sonido de tu Chromebook. La película comienza al pulsar «Ver película» porque algunos navegadores bloquean el audio automático.</p>
+  </main>
+
+<script>
+(() => {
+  "use strict";
+  const canvas = document.getElementById("film");
+  const ctx = canvas.getContext("2d");
+  const cover = document.getElementById("cover");
+  const startButton = document.getElementById("start");
+  const fill = document.getElementById("fill");
+  const clock = document.getElementById("clock");
+  const status = document.getElementById("status");
+  const caption = document.getElementById("caption");
+  const W = 1280, H = 720, DURATION = 210, TAU = Math.PI * 2;
+  let playing = false, startedAt = 0, elapsed = 0, raf = 0, audio = null, lastFrame = 0;
+
+  const clamp = (v,a=0,b=1) => Math.max(a,Math.min(b,v));
+  const smooth = v => { v=clamp(v); return v*v*(3-2*v); };
+  const mix = (a,b,t) => a+(b-a)*t;
+  const hash = n => { const x=Math.sin(n*127.1+311.7)*43758.5453; return x-Math.floor(x); };
+
+  /* ---------- basic drawing helpers ---------- */
+  function ellipse(x,y,rx,ry,color,stroke) {
+    ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,TAU);
+    if(color){ctx.fillStyle=color;ctx.fill();}
+    if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1.5;ctx.stroke();}
+  }
+  function line(x1,y1,x2,y2,color,width=3) {
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineCap="round";ctx.stroke();
+  }
+  function heart(x,y,s,rot,color) {
+    ctx.save();ctx.translate(x,y);ctx.rotate(rot);ctx.scale(s,s);
+    ctx.beginPath();ctx.moveTo(0,10);
+    ctx.bezierCurveTo(-22,-4,-16,-26,0,-14);
+    ctx.bezierCurveTo(16,-26,22,-4,0,10);
+    ctx.fillStyle=color;ctx.fill();
+    ctx.beginPath();ctx.ellipse(-7,-12,3.2,5,-.6,0,TAU);ctx.fillStyle="rgba(255,255,255,.55)";ctx.fill();
+    ctx.restore();
+  }
+  function sparkle(x,y,s,t,color="#fff3b5") {
+    const a=.55+.45*Math.sin(t*3+x);
+    ctx.save();ctx.globalAlpha=a;ctx.translate(x,y);ctx.rotate(t*.35);
+    line(-s,0,s,0,color,2);line(0,-s,0,s,color,2);
+    ctx.restore();
+  }
+  function emote(txt,x,y,t0,dur,t,color="#fff6d5") {
+    const a=t-t0; if(a<0||a>dur) return;
+    const pop=smooth(a/.25), fade=1-smooth((a-(dur-.4))/.4);
+    ctx.save();ctx.translate(x,y-pop*6+Math.sin(a*4)*2);ctx.scale(pop,pop);ctx.globalAlpha=clamp(fade);
+    ctx.font="bold 40px Georgia";ctx.textAlign="center";ctx.textBaseline="middle";ctx.lineJoin="round";
+    ctx.lineWidth=7;ctx.strokeStyle="#2f7a58";ctx.strokeText(txt,0,0);
+    ctx.fillStyle=color;ctx.fillText(txt,0,0);ctx.restore();
+  }
+
+  /* ---------- pastel flowers ---------- */
+  const PALS={
+    pink:["#ffbdd5","#ffe4ee"], lav:["#cdbcf6","#ece4ff"], peach:["#ffcfaa","#ffeedd"],
+    sky:["#b4dcf8","#e4f4ff"], butter:["#ffeb9c","#fff8d2"], mint:["#bcedd3","#e5faef"]
+  };
+  const PALKEYS=Object.keys(PALS);
+  function pFlower(x,y,s,t,pal,n=10,stem=0,open=1,hearts=0) {
+    const [c1,c2]=PALS[pal];
+    const sway=Math.sin(t*.7+x*.013)*.035;
+    ctx.save();ctx.translate(x,y);
+    if(stem>0){
+      line(0,6*s,0,stem,"#4a9a66",Math.max(3,4.2*s));
+      if(stem>70){
+        [[.42,1],[.66,-1]].forEach(([p,d])=>{
+          ctx.beginPath();ctx.ellipse(d*20*s,stem*p,24*s,9*s,d*-.6,0,TAU);
+          ctx.fillStyle="#5eb07a";ctx.fill();
+        });
+      }
+    }
+    ctx.rotate(sway);
+    const spread=mix(.3,1,open), len=mix(.62,1,open);
+    const step=TAU/n;
+    for(let i=0;i<n;i++){
+      const a=(i-(n-1)/2)*step*spread;
+      ctx.save();ctx.rotate(a);
+      ellipse(0,-21*s*len,11*s,21*s*len,c1,"rgba(150,100,140,.22)");
+      ellipse(0,-23*s*len,5*s,13*s*len,c2);
+      ctx.restore();
+    }
+    for(let i=0;i<n;i++){
+      const a=(i-(n-1)/2+.5)*step*spread;
+      ctx.save();ctx.rotate(a);ellipse(0,-12*s*len,7.5*s,12*s*len,c2);ctx.restore();
+    }
+    ellipse(0,0,9*s,9*s,"#ffd77a");
+    ellipse(-2.5*s,-2.5*s,3*s,3*s,"#fff0b0");
+    if(hearts>0){
+      const lift=(1-hearts)*12*s;
+      const bob=Math.sin(t*2)*1.2*s;
+      heart(-15*s,-7*s-lift+bob,.85*s*hearts,-.38,"#ff7fa8");
+      heart(15*s,-7*s-lift-bob,.85*s*hearts,.38,"#ff9fc0");
+    }
+    ctx.restore();
+  }
+
+  /* ---------- insects ---------- */
+  const BFLY=[["#fff1c7","#f5b8c4"],["#d9c8ff","#b6e1ff"],["#ffd9b0","#ffb6c9"],["#c8f2d8","#fff4b8"],["#ffc2dc","#e5d2ff"],["#bfe6ff","#fff1c7"]];
+  function butterfly(x,y,s,t,phase,pal) {
+    const flap=Math.sin(t*8+phase)*.65;
+    ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+    ctx.save();ctx.rotate(flap);ellipse(-9,-2,11,15,pal[0]);ellipse(-7,8,7,9,pal[1]);ctx.restore();
+    ctx.save();ctx.rotate(-flap);ellipse(9,-2,11,15,pal[1]);ellipse(7,8,7,9,pal[0]);ctx.restore();
+    line(0,-8,0,10,"#6c6b54",3);
+    line(0,-8,-4,-15,"#6c6b54",1.5);line(0,-8,4,-15,"#6c6b54",1.5);
+    ctx.restore();
+  }
+  function dragonfly(x,y,s,t,phase,color,dir) {
+    ctx.save();ctx.translate(x,y);ctx.scale(dir*s,s);
+    const f=.72+.28*Math.cos(t*38+phase);
+    ctx.globalAlpha=.7;
+    [[-3,1],[5,.85]].forEach(([wx,k])=>{
+      ellipse(wx,-9*f,4.5,12*f*k,"#f2fbff","rgba(120,180,200,.5)");
+      ellipse(wx,9*f,4.5,12*f*k,"#f2fbff","rgba(120,180,200,.5)");
+    });
+    ctx.globalAlpha=1;
+    line(-17,0,13,0,color,3.4);
+    ellipse(15,0,4.2,4.2,color);
+    ellipse(16.5,-1.5,1.5,1.5,"#fff");
+    ctx.restore();
+  }
+
+  /* ---------- leaves, bubbles, water ---------- */
+  function lilyPad(x,y,s,tilt,t,seed=0,lotus=false) {
+    ctx.save();ctx.translate(x,y+8*s);
+    // ripple + soft shadow on clear water
+    ctx.globalAlpha=.28+.08*Math.sin(t*1.6+seed);
+    ctx.beginPath();ctx.ellipse(0,5*s,(84+Math.sin(t*1.3+seed)*3)*s,28*s,0,0,TAU);ctx.strokeStyle="#ffffff";ctx.lineWidth=2;ctx.stroke();
+    ctx.globalAlpha=1;
+    ellipse(6*s,13*s,76*s,22*s,"rgba(18,80,110,.24)");
+    ctx.rotate(tilt);
+    const notch=2.4;
+    ctx.beginPath();ctx.moveTo(0,0);
+    for(let a=notch+.15;a<=notch-.15+TAU;a+=.1) ctx.lineTo(75*s*Math.cos(a),25*s*Math.sin(a));
+    ctx.closePath();
+    const g=ctx.createRadialGradient(-14*s,-6*s,4,0,0,82*s);
+    g.addColorStop(0,"#86d79a");g.addColorStop(1,"#3a9f6c");
+    ctx.fillStyle=g;ctx.fill();
+    ctx.strokeStyle="#2b8a60";ctx.lineWidth=2.4;ctx.stroke();
+    for(let j=0;j<10;j++){
+      const a=j*TAU/10+.3;
+      if(Math.abs(a-notch)<.25)continue;
+      line(0,0,60*s*Math.cos(a),19*s*Math.sin(a),"rgba(255,255,255,.3)",1.3);
+    }
+    ellipse(-20*s,-7*s,32*s,8*s,"rgba(255,255,255,.2)");
+    if(lotus){
+      for(let i=0;i<7;i++){const a=(i-3)*.42;ctx.save();ctx.translate(0,-4*s);ctx.rotate(a);ellipse(0,-14*s,6*s,15*s,"#ffc3da","rgba(180,110,140,.3)");ctx.restore();}
+      ellipse(0,-6*s,6*s,6*s,"#ffe08a");
+    }
+    ctx.restore();
+  }
+  const LEAVES=[
+    {x:330,y:552,s:.8},
+    {x:495,y:546,s:.8},
+    {x:700,y:556,s:1.45},
+    {x:900,y:548,s:.85},
+    {x:1055,y:554,s:.8}
+  ];
+  const dips=[];
+  function leafState(i,t) {
+    const L=LEAVES[i];
+    let x=L.x,y=L.y,tilt=Math.sin(t*1.1+i)*.02;
+    y+=Math.sin(t*1.5+i*1.3)*3;
+    if(i===1){ // this leaf slips sideways and startles Mochi
+      const a=smooth((t-87)/1.1)-smooth((t-93.5)/5);
+      x-=28*a; tilt+=.2*a+Math.sin(t*14)*.04*a; y+=3*a;
+    }
+    if(i===3){ // far leaf that Mochi pulls closer
+      const q=smooth((t-110)/12.5);
+      x=mix(975,L.x,q);y=mix(645,L.y,q)+Math.sin(t*1.5)*3;
+      if(q>0&&q<1)tilt+=Math.sin(t*4)*.03;
+    }
+    let dip=0;
+    for(const d of dips){
+      if(d.i!==i||t<d.t0)continue;
+      const a=t-d.t0;dip+=d.amp*Math.exp(-a*2.4)*Math.cos(a*9);
+    }
+    return {x,y:y+dip,tilt,s:L.s};
+  }
+  const bubbleEvents=[];
+  function drawBubbles(t) {
+    for(const e of bubbleEvents){
+      const age=t-e.t;
+      if(age<0||age>2.6)continue;
+      for(let k=0;k<e.n;k++){
+        const h1=hash(e.t*3.1+k*7.7),h2=hash(e.t*5.3+k*3.3),h3=hash(e.t*1.7+k*9.1);
+        const delay=h3*.5;const a=age-delay;if(a<0)continue;
+        const life=a/2.1;if(life>1)continue;
+        const th=h1*TAU;
+        const bx=e.x+Math.cos(th)*e.rx*(.7+.3*h2)+Math.sin(a*3+k)*3;
+        const by=e.y+Math.sin(th)*e.ry*.8-a*(22+h2*30);
+        const r=(2+h1*3.8)*(1-life*.35);
+        ctx.save();ctx.globalAlpha=(1-life)*.9;
+        ctx.beginPath();ctx.arc(bx,by,r,0,TAU);
+        ctx.fillStyle="rgba(215,246,255,.28)";ctx.fill();
+        ctx.strokeStyle="rgba(255,255,255,.95)";ctx.lineWidth=1.3;ctx.stroke();
+        ctx.beginPath();ctx.arc(bx-r*.35,by-r*.35,r*.28,0,TAU);ctx.fillStyle="#fff";ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  /* ---------- character routes ---------- */
+  function anchorPos(w,t) {
+    if(typeof w.at==="string") return {x:w.x,y:585};
+    const ls=leafState(w.at,t);
+    return {x:ls.x+w.dx,y:ls.y+8*ls.s+3};
+  }
+  function routePos(route,t) {
+    for(let k=0;k<route.length;k++){
+      const w=route[k],n=route[k+1];
+      const arr=w.arrive===undefined?-1e9:w.arrive;
+      const lv=w.leave===undefined?1e9:w.leave;
+      if(t>=arr&&t<lv){
+        const p=anchorPos(w,t);
+        const c=smooth((t-(lv-.3))/.3);
+        const land=t>=arr&&arr>0?Math.exp(-(t-arr)*9):0;
+        return {x:p.x,y:p.y,sq:1-.13*c-.1*land,hopping:false};
+      }
+      if(n&&t>=lv&&t<n.arrive){
+        const u=(t-lv)/(n.arrive-lv);
+        const a=anchorPos(w,t),b=anchorPos(n,t);
+        return {x:mix(a.x,b.x,u),y:mix(a.y,b.y,u)-Math.sin(Math.PI*u)*(w.arc||80),sq:1+.1*Math.sin(Math.PI*u),hopping:true};
+      }
+    }
+    const p=anchorPos(route[route.length-1],t);return {x:p.x,y:p.y,sq:1,hopping:false};
+  }
+  const bubuRoute=[
+    {at:"bank",x:170,leave:72.2},
+    {at:0,dx:0,arrive:74.4,leave:77.2,arc:95},
+    {at:1,dx:0,arrive:79.2,leave:83,arc:85},
+    {at:2,dx:-45,arrive:85.5,leave:123,arc:90},
+    {at:3,dx:0,arrive:125.4,leave:128.5,arc:95},
+    {at:4,dx:0,arrive:130.7,leave:133.7,arc:85},
+    {at:"bank",x:1128,arrive:136.1}
+  ];
+  const mochiRoute=[
+    {at:"bank",x:100,leave:76.5},
+    {at:"bank",x:185,arrive:77.7,leave:78.8,arc:30},
+    {at:0,dx:0,arrive:81,leave:83.6,arc:95},
+    {at:1,dx:0,arrive:85.9,leave:100,arc:85},
+    {at:2,dx:45,arrive:102.4,leave:128,arc:115},
+    {at:3,dx:0,arrive:130.4,leave:133.5,arc:90},
+    {at:4,dx:0,arrive:135.8,leave:138.6,arc:90},
+    {at:"bank",x:1208,arrive:141}
+  ];
+  function buildEvents() {
+    [bubuRoute,mochiRoute].forEach(r=>r.forEach(w=>{
+      if(typeof w.at!=="number")return;
+      const add=(t0,amp,n)=>{
+        dips.push({i:w.at,t0,amp});
+        const ls=leafState(w.at,t0), L=LEAVES[w.at];
+        bubbleEvents.push({t:t0,x:ls.x+w.dx*.5,y:ls.y+8*L.s+14*L.s,rx:70*L.s,ry:22*L.s,n});
+      };
+      if(w.arrive)add(w.arrive,7,10);
+      if(w.leave&&w.leave<500)add(w.leave+.15,4,6);
+    }));
+    dips.push({i:1,t0:87,amp:5});
+    {const ls=leafState(1,88);bubbleEvents.push({t:87.1,x:ls.x,y:ls.y+22,rx:60,ry:20,n:12});}
+    for(let tt=110.5;tt<122.6;tt+=1.4){
+      const ls=leafState(3,tt);bubbleEvents.push({t:tt,x:ls.x,y:ls.y+22,rx:52,ry:18,n:7});
+    }
+    for(let i=0;i<45;i++){
+      bubbleEvents.push({t:i*4.6+hash(i)*3,x:300+hash(i+3)*700,y:430+hash(i+9)*210,rx:14,ry:6,n:4});
+    }
+  }
+
+  /* ---------- the dumplings ---------- */
+  function dumpling(x,ground,s,t,kind,pose,o={}) {
+    const bubu=kind==="bubu";
+    const sit=o.sit||0, sq=o.sq||1, wob=o.wob||0;
+    const k=(1-.16*sit)*sq;
+    const sx=s*(1+.07*sit)/Math.sqrt(sq);
+    let bob=Math.sin(t*(sit?1.6:4)+(bubu?1.5:0))*(sit?1.5:4)*s;
+    bob+=Math.sin(t*17)*6*wob;
+    const tilt=(o.tilt||0)+Math.sin(t*17)*.16*wob+Math.sin(t*1.5+(bubu?1:0))*.025;
+    const oy=ground-54*s*k+bob;
+    ctx.save();ctx.translate(x,oy);ctx.rotate(tilt);ctx.scale(sx,s*k);
+    ellipse(0,63,55,13,"rgba(27,77,53,.2)");
+    const grad=ctx.createLinearGradient(-35,-65,35,65);
+    grad.addColorStop(0,bubu?"#ffffff":"#fffdf1");grad.addColorStop(1,bubu?"#e8f2e8":"#eee9dc");
+    ctx.beginPath();ctx.moveTo(-57,35);ctx.bezierCurveTo(-70,-8,-51,-60,-9,-69);ctx.bezierCurveTo(28,-82,66,-48,60,-7);ctx.bezierCurveTo(67,31,40,59,0,59);ctx.bezierCurveTo(-38,61,-54,53,-57,35);
+    ctx.fillStyle=grad;ctx.fill();ctx.strokeStyle="rgba(166,160,139,.4)";ctx.lineWidth=2;ctx.stroke();
+    ellipse(-33,15,13,8,bubu?"#f7b8c2":"#f49eae");ellipse(33,15,13,8,bubu?"#f7b8c2":"#f49eae");
+    const blink=(Math.sin(t*1.7+(bubu?2:0))>.985)?.12:1;
+    const lx=(o.lx||0)*5,ly=(o.ly||0)*4.5;
+    ellipse(-20+lx,-2+ly,4,7*blink,"#514b48");ellipse(20+lx,-2+ly,4,7*blink,"#514b48");
+    if(blink===1){ellipse(-18.5+lx,-4.5+ly,1.4,1.8,"#fff");ellipse(21.5+lx,-4.5+ly,1.4,1.8,"#fff");}
+    const mc="#8c5c5b";
+    if(pose==="surprise"||pose==="wow"){ellipse(0,18,5,8,mc);}
+    else if(pose==="happy"){ctx.beginPath();ctx.arc(0,10,8,0,Math.PI);ctx.strokeStyle=mc;ctx.lineWidth=3;ctx.stroke();}
+    else if(pose==="worry"){ctx.beginPath();ctx.arc(0,20,6,Math.PI+.35,TAU-.35);ctx.strokeStyle=mc;ctx.lineWidth=2.6;ctx.stroke();}
+    else if(pose==="effort"){ellipse(0,16,8,4.5,mc);}
+    else {ctx.beginPath();ctx.arc(0,9,5,.15,Math.PI-.15);ctx.strokeStyle=mc;ctx.lineWidth=2.5;ctx.stroke();}
+    // arms
+    const arm=Math.sin(t*4+(bubu?1:0))*5;
+    let L={x:-64,y:34+arm},R={x:64,y:34-arm};
+    if(o.cheer){L={x:mix(L.x,-74,o.cheer),y:mix(L.y,-6+arm,o.cheer)};R={x:mix(R.x,74,o.cheer),y:mix(R.y,-6-arm,o.cheer)};}
+    if(o.reach&&o.reach.amt>0){
+      const r=o.reach, tx=(r.wx-x)/sx, ty=(r.wy-oy)/(s*k);
+      const base=r.side==="r"?R:L;
+      const e={x:mix(base.x,tx,r.amt),y:mix(base.y,ty,r.amt)};
+      if(r.side==="r")R=e;else L=e;
+    }
+    line(-49,28,L.x,L.y,"#eee9dc",8);line(49,28,R.x,R.y,"#eee9dc",8);
+    ellipse(L.x,L.y,5,5,"#eee9dc");ellipse(R.x,R.y,5,5,"#eee9dc");
+    ellipse(-22,54,13,6,"#e8e1d5");ellipse(22,54,13,6,"#e8e1d5");
+    ellipse(-30,-30,7,3,"rgba(255,255,255,.8)");
+    ctx.restore();
+  }
+  function poseAt(list,t){for(const [te,p] of list) if(t<te) return p; return list[list.length-1][1];}
+  const BUBU_POSE=[[28,"happy"],[50,"wow"],[58,"idle"],[87,"happy"],[96,"worry"],[103,"happy"],[109,"worry"],[142,"happy"],[152,"wow"],[999,"happy"]];
+  const MOCHI_POSE=[[28,"idle"],[50,"wow"],[58,"worry"],[87,"idle"],[94,"surprise"],[108,"happy"],[110,"wow"],[122.8,"effort"],[142,"happy"],[152,"wow"],[999,"happy"]];
+
+  /* ---------- scenery ---------- */
+  const LAKE={cx:650,cy:545,rx:460,ry:150};
+  const GIANTS=[
+    [95,300,2.7,"pink",11],[270,235,3.1,"lav",12],[470,330,2.3,"butter",10],
+    [650,372,1.8,"mint",9],[830,300,2.5,"sky",11],[1010,245,3.0,"peach",12]
+  ];
+  const DECOR=[
+    [275,458,1.2,.3,false],[440,430,.95,-.2,true],[845,432,1.05,.15,false],[1010,468,1.25,-.3,true],
+    [300,650,1.4,.1,false],[540,660,1.1,-.15,false],[830,668,1.3,.2,true],[1000,640,1.0,-.1,false]
+  ];
+  function drawSky(t){
+    const sky=ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,"#9cdbbd");sky.addColorStop(.62,"#d6efc2");sky.addColorStop(1,"#f3e7b6");
+    ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+    const sun=ctx.createRadialGradient(1010,125,12,1010,125,190);
+    sun.addColorStop(0,"rgba(255,248,194,.85)");sun.addColorStop(1,"rgba(255,248,194,0)");
+    ctx.fillStyle=sun;ctx.fillRect(800,0,410,320);
+    ctx.fillStyle="#8cc99a";ctx.beginPath();ctx.moveTo(0,390);
+    ctx.bezierCurveTo(180,260,330,330,490,365);ctx.bezierCurveTo(720,250,900,300,1280,360);ctx.lineTo(1280,720);ctx.lineTo(0,720);ctx.fill();
+    ctx.fillStyle="#6fb887";ctx.beginPath();ctx.moveTo(0,440);
+    ctx.bezierCurveTo(260,360,430,420,650,440);ctx.bezierCurveTo(900,360,1100,400,1280,430);ctx.lineTo(1280,720);ctx.lineTo(0,720);ctx.fill();
+  }
+  function drawGiantFlowers(t){
+    GIANTS.forEach(g=>pFlower(g[0],g[1],g[2],t,g[3],g[4],480-g[1]));
+  }
+  function drawGround(){
+    const g=ctx.createLinearGradient(0,470,0,720);g.addColorStop(0,"#5aa872");g.addColorStop(1,"#3e8a5b");
+    ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(0,510);
+    ctx.bezierCurveTo(300,450,500,470,650,478);ctx.bezierCurveTo(850,470,1050,450,1280,500);
+    ctx.lineTo(1280,720);ctx.lineTo(0,720);ctx.fill();
+  }
+  function drawLake(t){
+    const {cx,cy,rx,ry}=LAKE;
+    ellipse(cx,cy,rx+12,ry+9,"#6fb98a");
+    ctx.save();
+    ctx.beginPath();ctx.ellipse(cx,cy,rx,ry,0,0,TAU);ctx.clip();
+    const g=ctx.createLinearGradient(0,cy-ry,0,cy+ry);
+    g.addColorStop(0,"#b6eef8");g.addColorStop(.45,"#62c8ee");g.addColorStop(1,"#2b8fd2");
+    ctx.fillStyle=g;ctx.fillRect(cx-rx,cy-ry,rx*2,ry*2);
+    // sky sheen
+    ctx.globalAlpha=.3;ellipse(cx-80,cy-ry*.55,rx*.7,ry*.28,"#ffffff");ctx.globalAlpha=1;
+    // pebbles seen through the clear water
+    for(let i=0;i<46;i++){
+      const r=.55+hash(i+400)*.42, a=hash(i+420)*TAU;
+      const px=cx+Math.cos(a)*rx*r, py=cy+Math.sin(a)*ry*r;
+      const w=5+hash(i+440)*9;
+      ctx.globalAlpha=.3;
+      ellipse(px,py,w,w*.6,["#e6f4f2","#cfe6ee","#dcd7ee"][i%3]);
+      ellipse(px-w*.25,py-w*.2,w*.4,w*.22,"rgba(255,255,255,.8)");
+    }
+    ctx.globalAlpha=1;
+    // light caustics
+    for(let i=0;i<26;i++){
+      const x=cx+(hash(i+2)*2-1)*rx*.88+Math.sin(t*.7+i)*12, y=cy+(hash(i+28)*2-1)*ry*.85;
+      const w=18+hash(i+45)*40;
+      ctx.globalAlpha=.16+.12*Math.sin(t*2+i);
+      ctx.beginPath();ctx.moveTo(x-w,y);ctx.quadraticCurveTo(x,y-5-Math.sin(t*1.5+i)*3,x+w,y);
+      ctx.strokeStyle="#f4ffff";ctx.lineWidth=2;ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+    // big decorative leaves floating further away / closer
+    DECOR.forEach((d,i)=>lilyPad(d[0],d[1]+Math.sin(t*1.2+i)*3,d[2],d[3]+Math.sin(t*.8+i)*.03,t,i,d[4]));
+    ctx.restore();
+  }
+  function drawRim(t){
+    const {cx,cy,rx,ry}=LAKE;
+    const N=150;
+    for(let i=0;i<N;i++){ // moss
+      const a=i/N*TAU+(hash(i+60)-.5)*.04;
+      const j=hash(i+11);
+      const far=Math.sin(a)<0?.8:1;
+      const px=cx+(rx+2+j*16)*Math.cos(a), py=cy+(ry+1+j*11)*Math.sin(a);
+      const w=(8+hash(i+20)*13)*far;
+      ellipse(px,py,w,w*.55,"#5a9a4d");
+      ellipse(px-w*.3,py-w*.18,w*.62,w*.34,"#7cb55f");
+      ellipse(px+w*.4,py-w*.12,w*.38,w*.22,"#98cc78");
+    }
+    const cols=["#cfc7b8","#b9b3a6","#e2dccd","#a9a39a","#d9cfd6"];
+    for(let i=0;i<110;i++){ // pebbles
+      const a=hash(i*2.3+9)*TAU;
+      const j=hash(i+77);
+      const far=Math.sin(a)<0?.8:1;
+      const px=cx+(rx-2+j*22)*Math.cos(a), py=cy+(ry-2+j*14)*Math.sin(a);
+      const w=(4+hash(i+31)*7)*far;
+      ellipse(px+1,py+w*.4,w,w*.55,"rgba(30,60,40,.28)");
+      ellipse(px,py,w,w*.7,cols[i%5]);
+      ellipse(px-w*.3,py-w*.28,w*.4,w*.22,"rgba(255,255,255,.6)");
+    }
+  }
+  function drawBlades(t){
+    for(let i=0;i<70;i++){
+      const x=hash(i+100)*W,y=500+hash(i+200)*215;
+      const dx=(x-LAKE.cx)/(LAKE.rx+25),dy=(y-LAKE.cy)/(LAKE.ry+18);
+      if(dx*dx+dy*dy<1)continue;
+      line(x,y,x-7+Math.sin(t+i)*5,y-14-hash(i+300)*20,"#347f56",2);
+    }
+  }
+  function drawFrontFlowers(t){
+    pFlower(38,650,.7,t,"pink",8,70);pFlower(135,668,.55,t,"butter",8,60);
+    pFlower(1115,655,.65,t,"lav",8,70);pFlower(1255,672,.6,t,"peach",8,60);
+    for(let i=0;i<9;i++){
+      const x=260+i*95+hash(i)*30;
+      pFlower(x,706+hash(i+3)*8,.55+hash(i+5)*.25,t,PALKEYS[i%6],8,40);
+    }
+  }
+  function drawCritters(t){
+    for(let i=0;i<6;i++){
+      const x=110+i*215+Math.sin(t*.3+i*2)*110, y=105+(i%3)*68+Math.sin(t*.9+i)*34;
+      butterfly(x,y,.78,t,i*1.3,BFLY[i]);
+    }
+    const D=[[250,380,0,"#3fb0d0"],[520,335,2,"#e07fa8"],[830,365,4,"#7a8fe0"],[1000,425,6,"#4fc9a5"]];
+    D.forEach(d=>{
+      const ph=d[2];
+      const x=d[0]+Math.sin(t*.5+ph)*170+Math.sin(t*2.3+ph)*8, y=d[1]+Math.sin(t*.8+ph*1.3)*42;
+      dragonfly(x,y,.95,t,ph,d[3],Math.cos(t*.5+ph)>=0?1:-1);
+    });
+    for(let i=0;i<12;i++) sparkle(80+hash(i+500)*1120,80+hash(i+700)*360,.8+hash(i+900)*5,t+i);
+  }
+
+  /* ---------- hero flower with two heart petals ---------- */
+  const HERO={x:1165,y:385,s:2.3};
+  function drawHeroFlower(t){
+    const open=smooth((t-144)/8), hearts=smooth((t-149)/5);
+    const attract=smooth((t-27)/3)*(1-smooth((t-62)/6));
+    const glow=clamp(attract*.9+hearts*.7);
+    if(glow>0){
+      const g=ctx.createRadialGradient(HERO.x,HERO.y,10,HERO.x,HERO.y,210);
+      g.addColorStop(0,"rgba(255,246,200,"+(.55*glow)+")");g.addColorStop(1,"rgba(255,246,200,0)");
+      ctx.fillStyle=g;ctx.fillRect(HERO.x-230,HERO.y-230,460,460);
+    }
+    pFlower(HERO.x,HERO.y,HERO.s,t,"pink",9,605-HERO.y,open,hearts);
+    if(attract>.05){
+      for(let i=0;i<6;i++){
+        const a=t*.8+i*TAU/6;
+        sparkle(HERO.x+Math.cos(a)*(105+Math.sin(t*2+i)*8),HERO.y+Math.sin(a)*(95),7,t+i);
+      }
+    }
+  }
+  function floatingHearts(t){
+    for(let k=0;k<10;k++){
+      const a=t-(152+k*1.5);if(a<0||a>4)continue;
+      ctx.save();ctx.globalAlpha=1-a/4;
+      heart(HERO.x+Math.sin(k*2.1)*70+Math.sin(a*2+k)*8,HERO.y-30-a*42,.55+hash(k)*.3,Math.sin(a+k)*.3,k%2?"#ff9fc0":"#ffc4d8");
+      ctx.restore();
+    }
+  }
+
+  function titleCard(t) {
+    ctx.save();
+    ctx.fillStyle="rgba(19,57,43,.18)";ctx.fillRect(0,0,W,H);
+    for(let i=0;i<34;i++) sparkle(hash(i+12)*W,hash(i+89)*H,3+hash(i+90)*7,t+i);
+    const a=smooth((t-197)/4);
+    ctx.globalAlpha=a;ctx.textAlign="center";ctx.fillStyle="#fff6d5";
+    ctx.shadowColor="rgba(31,76,52,.35)";ctx.shadowBlur=18;ctx.shadowOffsetY=6;
+    ctx.font="bold 92px Georgia";ctx.fillText("Dumpling Friends",640,350);
+    ctx.shadowBlur=0;ctx.font="26px Georgia";ctx.fillText("Una aventura en el jardín mágico",640,405);
+    ctx.restore();
+  }
+
+  /* ---------- main scene ---------- */
+  function drawScene(t) {
+    ctx.save();
+    const z=1+.09*smooth((t-142)/6)-.09*smooth((t-170)/6);
+    if(z>1.0001){ctx.translate(1000,440);ctx.scale(z,z);ctx.translate(-1000,-440);}
+    drawSky(t);
+    drawGiantFlowers(t);
+    drawGround();
+    drawLake(t);
+    drawRim(t);
+    drawBlades(t);
+    drawHeroFlower(t);
+
+    // floating stepping leaves (sorted by depth)
+    const order=[0,1,2,3,4].map(i=>({i,ls:leafState(i,t)})).sort((a,b)=>a.ls.y-b.ls.y);
+    order.forEach(o=>lilyPad(o.ls.x,o.ls.y,o.ls.s,o.ls.tilt,t,o.i));
+
+    // characters
+    const bp=routePos(bubuRoute,t), mp=routePos(mochiRoute,t);
+    let bx=bp.x,by=bp.y,mx=mp.x,my=mp.y;
+    const play=1-smooth((t-24)/4);
+    if(play>0){
+      bx+=Math.sin(t*1.1)*34*play;by-=Math.abs(Math.sin(t*2.6))*38*play;
+      mx+=Math.sin(t*.7)*16*play;my-=Math.pow(Math.max(0,Math.sin(t*1.9)),6)*30*play;
+    }
+    const S=.8;
+    // Bubu cheers while Mochi pulls; tries a hop that is too short
+    const pulling=smooth((t-109)/1)*(1-smooth((t-122.6)/1));
+    if(t>110&&t<122.6) by-=Math.abs(Math.sin(t*4))*10;
+    if(t>103.5&&t<105.5){const u=(t-103.5)/2;by-=Math.sin(Math.PI*u)*42;bx+=Math.sin(Math.PI*u)*18;}
+
+    // vine on the water attached to the far leaf
+    const L4=leafState(3,t);
+    const Sx=L4.x-50, Sy=L4.y+8*L4.s+5;
+    const Hx=mx+72*S+Math.sin(t*3.2)*4*pulling, Hy=my-43+22*S;
+    let Ex=mix(822,Hx,smooth((t-108.6)/1.2)), Ey=mix(598,Hy,smooth((t-108.6)/1.2));
+    Ex=mix(Ex,812,smooth((t-122.6)/1.6));Ey=mix(Ey,586,smooth((t-122.6)/1.6));
+    ctx.beginPath();ctx.moveTo(Sx,Sy);ctx.quadraticCurveTo((Sx+Ex)/2,Math.max(Sy,Ey)+26,Ex,Ey);
+    ctx.strokeStyle="#3d9760";ctx.lineWidth=5.5;ctx.lineCap="round";ctx.stroke();
+    ctx.strokeStyle="rgba(190,240,170,.6)";ctx.lineWidth=1.8;ctx.stroke();
+    ellipse(Ex,Ey,4,4,"#6fc489");
+    if(t>104&&t<109)sparkle(Ex,Ey-12,8,t,"#fff6b0");
+
+    // leaf highlight sparkles when Bubu spots them
+    for(let i=0;i<5;i++){
+      const a=t-(58+i*1.8);
+      if(a>0&&a<2.6){const ls=leafState(i,t);sparkle(ls.x,ls.y-26*ls.s-12,10,t,"#fffbd0");sparkle(ls.x+22,ls.y-18,6,t+1,"#fffbd0");}
+    }
+
+    // gaze
+    let blx=.9,bly=0,mlx=.9,mly=0;
+    if(t<28){blx=.2;mlx=.3;}
+    if(t>87.5&&t<96){blx=-1;mlx=0;mly=.6;}
+    if(t>=142){
+      const a=smooth((t-171)/3);
+      blx=mix(.4,-1,a);bly=mix(-1,0,a);mlx=mix(.4,-1,a);mly=mix(-1,0,a);
+    }
+    const sit=smooth((t-166)/2.5);
+
+    // Bubu reaches to steady Mochi, points at flower and at leaves
+    let breach=null;
+    const hold=smooth((t-88)/1)*(1-smooth((t-95)/1));
+    const midX=(bx+mx)/2-4;
+    if(hold>0) breach={side:"l",wx:midX,wy:by-40,amt:hold};
+    else{
+      const p1=smooth((t-30)/1)*(1-smooth((t-46)/1.2));
+      const p2=smooth((t-58)/1)*(1-smooth((t-70)/1.2));
+      if(p1>0)breach={side:"r",wx:bx+110,wy:by-85,amt:p1};
+      else if(p2>0)breach={side:"r",wx:bx+120,wy:by-14,amt:p2};
+    }
+    let mreach=null;
+    if(hold>0)mreach={side:"r",wx:midX,wy:my-40,amt:hold};
+    else if(pulling>0)mreach={side:"r",wx:Hx,wy:Hy,amt:pulling};
+
+    const startle=smooth((t-87)/.4)*(1-smooth((t-90.5)/4.5));
+    // draw Mochi first when behind Bubu on the same leaf, otherwise by depth
+    dumpling(mx,my,S,t,"mochi",poseAt(MOCHI_POSE,t),{sq:mp.sq,lx:mlx,ly:mly,sit,wob:startle,tilt:-.17*pulling,reach:mreach});
+    dumpling(bx,by,S,t,"bubu",poseAt(BUBU_POSE,t),{sq:bp.sq,lx:blx,ly:bly,sit,reach:breach,cheer:(t>110&&t<122.6)?.8:0});
+
+    // emotes
+    const eb=by-S*54-62, em=my-S*54-62;
+    emote("!",bx,eb,28,2.2,t);emote("!",mx,em,29,2.2,t);
+    emote("…",mx,em,50.5,3,t);
+    emote("!",bx,eb,57.5,2.2,t);
+    emote("!!",mx,em,87,2.6,t);
+    emote("♥",mx,em,96,2,t,"#ffc4d8");
+    emote("?",bx,eb,105.5,2.6,t);
+    emote("!",mx,em,108,2.2,t);
+    emote("♥",bx,eb,123,1.8,t,"#ffc4d8");
+    emote("!",bx,eb,143,2,t);emote("!",mx,em,143.4,2,t);
+
+    drawBubbles(t);
+    drawFrontFlowers(t);
+    drawCritters(t);
+    floatingHearts(t);
+    if(t>=150&&t<175){for(let i=0;i<8;i++)sparkle(HERO.x-120+hash(i+3)*240,HERO.y-110+hash(i+40)*210,5+hash(i+9)*5,t+i);}
+
+    // soft vignette + golden evening light
+    const vg=ctx.createRadialGradient(640,350,260,640,350,800);
+    vg.addColorStop(0,"rgba(0,0,0,0)");vg.addColorStop(1,"rgba(15,52,39,.18)");
+    ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+    const gold=smooth((t-176)/10);
+    if(gold>0){ctx.fillStyle="rgba(255,196,130,"+(.16*gold)+")";ctx.fillRect(0,0,W,H);}
+    ctx.restore();
+    if(t>=185)titleCard(t);
+  }
+  buildEvents();
+  function setupAudio(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return;
+    audio=new AC();
+    const master=audio.createGain();master.gain.value=.12;master.connect(audio.destination);
+    const notes=[261.63,329.63,392,523.25,392,329.63,293.66,349.23];
+    function tone(freq,when,dur,vol=.18,type="sine"){
+      const o=audio.createOscillator(),g=audio.createGain();
+      o.type=type;o.frequency.setValueAtTime(freq,when);
+      g.gain.setValueAtTime(.0001,when);g.gain.exponentialRampToValueAtTime(vol,when+.06);
+      g.gain.exponentialRampToValueAtTime(.0001,when+dur);
+      o.connect(g);g.connect(master);o.start(when);o.stop(when+dur+.03);
+    }
+    // Gentle original procedural music loop: no external files or network required.
+    const start=audio.currentTime;
+    let step=0;
+    const interval=setInterval(()=>{
+      if(!playing||!audio||audio.state!=="running"){clearInterval(interval);return;}
+      const now=audio.currentTime;
+      const n=notes[step%notes.length];
+      tone(n,now,.75,.11);
+      if(step%2===0)tone(n/2,now,.95,.07);
+      if(step%4===0)tone(n*1.5,now,.45,.035);
+      step++;
+    },650);
+    // soft opening chime
+    tone(523.25,start,.8,.12);tone(659.25,start+.22,.9,.09);tone(783.99,start+.48,1.1,.07);
+  }
+  function formatTime(s){
+    const left=Math.max(0,Math.ceil(DURATION-s));
+    return String(Math.floor(left/60)).padStart(2,"0")+":"+String(left%60).padStart(2,"0");
+  }
+  function frame(now){
+    if(!playing)return;
+    if(!lastFrame)lastFrame=now;
+    elapsed=Math.min(DURATION,(now-startedAt)/1000);
+    drawScene(elapsed);
+    fill.style.width=(elapsed/DURATION*100)+"%";
+    clock.textContent=formatTime(elapsed);
+    status.textContent=elapsed>=DURATION?"Fin":"Reproduciendo";
+    if(elapsed<28)caption.textContent="En un jardín gigante, Mochi y Bubu juegan junto al lago.";
+    else if(elapsed<50)caption.textContent="De pronto, una flor preciosa brilla al otro lado del lago.";
+    else if(elapsed<72)caption.textContent="El lago parece demasiado grande… pero Bubu descubre unas hojas flotantes.";
+    else if(elapsed<86)caption.textContent="Saltan de hoja en hoja, paso a paso.";
+    else if(elapsed<100)caption.textContent="¡Una hoja se mueve! Bubu ayuda a Mochi a recuperar el equilibrio.";
+    else if(elapsed<123)caption.textContent="Mochi encuentra la forma de acercar otra hoja para que Bubu pueda seguir.";
+    else if(elapsed<144)caption.textContent="Por fin llegan juntos a la otra orilla.";
+    else if(elapsed<166)caption.textContent="La flor tiene dos pequeños pétalos en forma de corazón.";
+    else if(elapsed<197)caption.textContent="Se sientan juntos a contemplar el jardín.";
+    else caption.textContent="La amistad hace que cada aventura sea mágica.";
+    if(elapsed>=DURATION){
+      playing=false;status.textContent="Película terminada";caption.textContent="Gracias por ver Dumpling Friends ✦";
+      return;
+    }
+    raf=requestAnimationFrame(frame);
+  }
+  async function checkForUpdate(){
+    // GitHub Pages serves this same static HTML. Check once before playback;
+    // never check or reload while the film is playing.
+    try{
+      if(!location.protocol.startsWith("http"))return;
+      const key="dumpling-update-reloaded";
+      const response=await fetch(location.href.split("#")[0]+"?updatecheck="+Date.now(),{cache:"no-store"});
+      if(!response.ok)return;
+      const text=await response.text();
+      const match=text.match(/<meta\s+name=["']build["']\s+content=["']([^"']+)["']/i);
+      const current=document.querySelector('meta[name="build"]')?.content;
+      if(match&&current&&match[1]!==current&&!sessionStorage.getItem(key)){
+        sessionStorage.setItem(key,"1");
+        location.reload();
+      }else if(match&&current&&match[1]===current){
+        sessionStorage.removeItem(key);
+      }
+    }catch(_){ /* Offline or restricted school network: continue normally. */ }
+  }
+  async function begin(){
+    if(playing)return;
+    startButton.disabled=true;startButton.textContent="Preparando...";
+    await checkForUpdate();
+    cover.classList.add("hidden");
+    playing=true;startedAt=performance.now();lastFrame=0;
+    try{setupAudio();if(audio&&audio.state==="suspended")await audio.resume();}catch(_){}
+    status.textContent="Reproduciendo";
+    cancelAnimationFrame(raf);raf=requestAnimationFrame(frame);
+  }
+  startButton.addEventListener("click",begin);
+  drawScene(0);
+})();
+</script>
+</body>
+</html>
